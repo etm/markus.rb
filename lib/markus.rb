@@ -11,13 +11,13 @@
 # PARTICULAR PURPOSE.  See the GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License along with
-# MarkUS (file COPYING in the main directory).  If not, see
+# MarkUS (file LICENSE in the main directory).  If not, see
 # <http://www.gnu.org/licenses/>.
 
 # Markup UnderScore
 # ----   -    -
 
-require 'escape_utils'
+require 'cgi'
 
 class MarkUS
   class << self
@@ -98,6 +98,51 @@ class MarkUS
     instance_exec *args, &self.class.__markus_templates[name]
   end #}}}
 
+  HTML_VOID = %w{area base br col embed hr img input link meta param source track wbr}
+
+  # escaped, for text_ and values of attributes
+  def h_!(value) #{{{
+    CGI.escapeHTML(value.to_s)
+  end #}}}
+  # everything the block adds is returned instead
+  def capture_! #{{{
+    start = @__markus_buffer.length
+    yield
+    @__markus_buffer.slice!(start..-1).join
+  end #}}}
+
+  # Helpers for html. In xml and json they are ordinary elements, as if they were not there
+  # (e.g. text_ is a <text> element in xml).
+  def __markus_html(name,args,blk) #{{{ # :nodoc:
+    if @__markus_mode == :html && args.length == 1 && !(Hash === args[0]) && blk.nil?
+      yield args[0]
+    else
+      __markus_method_missing name, *args, &blk
+    end
+    nil
+  end #}}}
+
+  # markup as it is
+  def text_(*args, &blk) #{{{
+    __markus_html('text',args,blk) { |markup| @__markus_buffer << markup.to_s }
+  end #}}}
+  def space_(*args, &blk) #{{{
+    args.empty? && blk.nil? && @__markus_mode == :html ? text_('&#160;') : __markus_method_missing('space', *args, &blk)
+    nil
+  end #}}}
+
+  # script and style are raw text in html: their content is returned from a block,
+  # which is not escaped (an escaped a &lt; b or #a &gt; b would break them)
+  def javascript_(*args, &blk) #{{{
+    __markus_html('javascript',args,blk) { |code| script_(:type => 'text/javascript') { "//<![CDATA[\n#{code}\n//]]>" } }
+  end #}}}
+  def script_(*args, &blk) #{{{
+    __markus_html('script',args,blk) { |code| javascript_ code }
+  end #}}}
+  def style_(*args, &blk) #{{{
+    __markus_html('style',args,blk) { |css| element_!(:style) { css.to_s } }
+  end #}}}
+
   def __markus_indent(lvl=0) #{{{
     self.class.__markus_indent ? "#{"  " * (@__markus_level + lvl)}" : ""
   end #}}}
@@ -128,7 +173,7 @@ class MarkUS
           }.compact.join(" ")
           attrs = '' if attrs == ' '
         when String
-          content = EscapeUtils.escape_html(a).tr("\v\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000b\u000c\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f",'')
+          content = CGI.escapeHTML(a).tr("\v\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000b\u000c\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f",'')
         when Integer
           content = a
       end
@@ -141,7 +186,8 @@ class MarkUS
       @__markus_buffer << res if String === res
       @__markus_buffer << __markus_indent + "</#{tname}>"
     else
-      if @__markus_mode == :xml && content.nil?
+      # html: elements that can not have content have no end tag (<br></br> are two line breaks)
+      if content.nil? && (@__markus_mode == :xml || (@__markus_mode == :html && HTML_VOID.include?(tname.to_s)))
         @__markus_buffer << __markus_indent + "<#{tname}#{attrs}/>"
       else
         @__markus_buffer << __markus_indent + "<#{tname}#{attrs}>#{content}</#{tname}>"
